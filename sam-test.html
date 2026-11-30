@@ -1,0 +1,43 @@
+<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Thử SAM đếm nút</title>
+<style>body{font:16px system-ui,sans-serif;margin:0 auto;max-width:560px;padding:12px;background:#f5f5f2;color:#1c1c1a}canvas{width:100%;border-radius:10px;margin:6px 0;display:block}.b{display:block;width:100%;padding:14px;margin:6px 0;border-radius:10px;background:#1d9e75;color:#fff;font-weight:600;text-align:center;box-sizing:border-box}#log{font-size:14px;white-space:pre-wrap;color:#555;margin:8px 0}</style></head><body>
+<h3>Thử đếm bằng SlimSAM (chạy ngay trên máy)</h3>
+<label class="b">Chọn ảnh (chọn được nhiều ảnh)<input id="f" type="file" accept="image/*" multiple hidden></label>
+<div id="log">Lần đầu cần mạng để tải model (vài chục MB). Bản thử này tách nút theo độ bão hoà màu nên hợp với nút màu trên nền trắng/xám.</div><div id="out"></div>
+<script type="module">
+import {SamModel,AutoProcessor,RawImage} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
+const $=id=>document.getElementById(id),log=t=>$('log').textContent=t;
+let model,proc;
+async function load(){if(model)return;log('Đang tải model…');model=await SamModel.from_pretrained('Xenova/slimsam-77-uniform');proc=await AutoProcessor.from_pretrained('Xenova/slimsam-77-uniform')}
+function toCanvas(img,max=1024){const s=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c}
+// Vùng có màu (bão hoà cao) = nút; nền trắng/xám và bóng đổ có bão hoà thấp
+function fgMask(c){const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data,f=new Uint8Array(w*h);
+ for(let i=0;i<w*h;i++){const p=4*i;f[i]=Math.max(d[p],d[p+1],d[p+2])-Math.min(d[p],d[p+1],d[p+2])>30?1:0}return f}
+async function count(file,onP){
+ const bmp=await createImageBitmap(file),c=toCanvas(bmp),w=c.width,h=c.height,n=w*h,fg=fgMask(c),raw=await RawImage.fromCanvas(c);
+ onP('Mã hoá ảnh…');const emb=await model.get_image_embeddings(await proc(raw));
+ const cov=new Uint8Array(n),res=[],maxA=.04*n,pts=[];
+ for(let y=10;y<h-10;y+=14)for(let x=10;x<w-10;x+=14){const i=y*w+x;if(fg[i]&&fg[i-6]&&fg[i+6]&&fg[i-6*w]&&fg[i+6*w])pts.push([x,y])}
+ let runs=0;
+ for(const [x,y] of pts){if(cov[y*w+x]||runs>=150)continue;runs++;onP('Tách nút… '+res.length+' nút');
+  const inp=await proc(raw,{input_points:[[[x,y]]]});
+  const out=await model({...emb,input_points:inp.input_points,input_labels:inp.input_labels});
+  const ms=await proc.post_process_masks(out.pred_masks,inp.original_sizes,inp.reshaped_input_sizes),t=ms[0].data,sc=out.iou_scores.data;
+  let best=-1,bs=.6,ba=0;
+  for(let k=0;k<3;k++){let a=0;const o=k*n;for(let i=0;i<n;i++)a+=t[o+i];if(a>=60&&a<maxA&&sc[k]>bs){bs=sc[k];best=k;ba=a}}
+  cov[y*w+x]=2;if(best<0)continue;
+  const o=best*n;let sx=0,sy=0;for(let i=0;i<n;i++)if(t[o+i]){cov[i]=1;sx+=i%w;sy+=(i/w)|0}
+  res.push({a:ba,x:sx/ba,y:sy/ba,m:t.slice(o,o+n)})}
+ const med=res.map(r=>r.a).sort((a,b)=>a-b)[res.length>>1]||0,keep=res.filter(r=>r.a>=.3*med);
+ const ctx=c.getContext('2d'),im=ctx.getImageData(0,0,w,h);
+ keep.forEach((r,j)=>{const col=[(j*67)%200+55,(j*131)%200+55,(j*29)%200+55];for(let i=0;i<n;i++)if(r.m[i]){const p=4*i;im.data[p]=(im.data[p]+col[0])>>1;im.data[p+1]=(im.data[p+1]+col[1])>>1;im.data[p+2]=(im.data[p+2]+col[2])>>1}});
+ ctx.putImageData(im,0,0);ctx.font='bold 24px sans-serif';ctx.lineWidth=4;ctx.strokeStyle='#000';ctx.fillStyle='#fff';
+ keep.forEach((r,j)=>{ctx.strokeText(j+1,r.x-8,r.y+8);ctx.fillText(j+1,r.x-8,r.y+8)});
+ return {c,n:keep.length,runs}}
+$('f').onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;$('out').innerHTML='';
+ try{await load();
+  for(let i=0;i<fs.length;i++){const t0=performance.now(),r=await count(fs[i],m=>log('Ảnh '+(i+1)+'/'+fs.length+': '+m));
+   const p=document.createElement('div');p.innerHTML='<b>Ảnh '+(i+1)+': '+r.n+' nút</b> · '+((performance.now()-t0)/1000).toFixed(1)+' giây · '+r.runs+' lần tách';
+   $('out').append(p,r.c)}
+  log('Xong. Đáp án đúng của chồng thử là 24.')}
+ catch(err){log('Lỗi: '+(err&&err.message||err)+'\nHãy gửi lại dòng lỗi này cho mình.')}};
+</script></body></html>

@@ -76,9 +76,35 @@ function fillHoles(m,w,h){const n=w*h,seen=new Uint8Array(n),st=new Int32Array(n
  while(sp){const q=st[--sp],x=q%w;if(x>0)push(q-1);if(x<w-1)push(q+1);if(q>=w)push(q-w);if(q<n-w)push(q+w)}
  for(let i=0;i<n;i++)if(!m[i]&&!seen[i])m[i]=1}
 
+// Nền theo từng vùng (chịu được bóng đổ, ánh sáng không đều)
+function bgDist(d,w,h,D){
+ const cs=Math.round(w/8),gw=Math.ceil(w/cs),gh=Math.ceil(h/cs),m=gw*gh;
+ const cr=new Float32Array(m),cg=new Float32Array(m),cb=new Float32Array(m);
+ const cnt=new Uint16Array(512),sr=new Float32Array(512),sg=new Float32Array(512),sb=new Float32Array(512);
+ for(let cy=0;cy<gh;cy++)for(let cx=0;cx<gw;cx++){
+  cnt.fill(0);sr.fill(0);sg.fill(0);sb.fill(0);
+  for(let y=cy*cs;y<Math.min(h,(cy+1)*cs);y+=2)for(let x=cx*cs;x<Math.min(w,(cx+1)*cs);x+=2){
+   const p=4*(y*w+x),r=d[p],g=d[p+1],b=d[p+2],k=((r>>5)<<6)|((g>>5)<<3)|(b>>5);cnt[k]++;sr[k]+=r;sg[k]+=g;sb[k]+=b}
+  let best=0;for(let k=1;k<512;k++)if(cnt[k]>cnt[best])best=k;
+  const i=cy*gw+cx,c=cnt[best]||1;cr[i]=sr[best]/c;cg[i]=sg[best]/c;cb[i]=sb[best]/c}
+ const med=a=>{const o=new Float32Array(m),t=[];for(let cy=0;cy<gh;cy++)for(let cx=0;cx<gw;cx++){t.length=0;
+   for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const yy=Math.min(gh-1,Math.max(0,cy+j)),xx=Math.min(gw-1,Math.max(0,cx+i));t.push(a[yy*gw+xx])}
+   t.sort((p,q)=>p-q);o[cy*gw+cx]=t[4]}return o};
+ const R=med(cr),G=med(cg),B=med(cb);
+ for(let y=0;y<h;y++){const fy=Math.min(gh-1,Math.max(0,(y+.5)/cs-.5)),y0=Math.floor(fy),y1=Math.min(gh-1,y0+1),ty=fy-y0;
+  for(let x=0;x<w;x++){const fx=Math.min(gw-1,Math.max(0,(x+.5)/cs-.5)),x0=Math.floor(fx),x1=Math.min(gw-1,x0+1),tx=fx-x0;
+   const ia=y0*gw+x0,ib=y0*gw+x1,ic=y1*gw+x0,ie=y1*gw+x1,w0=(1-tx)*(1-ty),w1=tx*(1-ty),w2=(1-tx)*ty,w3=tx*ty;
+   const i=y*w+x,p=4*i,dr=d[p]-(R[ia]*w0+R[ib]*w1+R[ic]*w2+R[ie]*w3),dg=d[p+1]-(G[ia]*w0+G[ib]*w1+G[ic]*w2+G[ie]*w3),db=d[p+2]-(B[ia]*w0+B[ib]*w1+B[ic]*w2+B[ie]*w3);
+   D[i]=Math.min(255,Math.sqrt(dr*dr+dg*dg+db*db))}}}
+
+// Kích thước 1 nút = nhóm diện tích đông nhất (không bị lệch bởi cụm dính)
+function autoUnit(arr){if(!arr.length)return 0;const m=new Map(),bin=a=>Math.round(Math.log(a)/0.223);
+ arr.forEach(a=>{const b=bin(a);m.set(b,(m.get(b)||0)+1)});
+ let bb=0,bc=-1;for(const[b,c]of m){const cc=c+(m.get(b-1)||0)*.5+(m.get(b+1)||0)*.5;if(cc>bc||(cc===bc&&b<bb)){bc=cc;bb=b}}
+ const sel=arr.filter(a=>Math.abs(bin(a)-bb)<=1).sort((x,y)=>x-y);return sel[sel.length>>1]}
+
 function analyze(img){
- const w=img.width,h=img.height,d=img.data,n=w*h,bg=userBg||bgColor(d,n),D=new Uint8Array(n);
- for(let i=0;i<n;i++){const a=d[4*i]-bg[0],b=d[4*i+1]-bg[1],c=d[4*i+2]-bg[2];D[i]=Math.min(255,Math.sqrt(a*a+b*b+c*c))}
+ const w=img.width,h=img.height,d=img.data,n=w*h,D=new Uint8Array(n);bgDist(d,w,h,D);
  const t=Math.min(240,Math.max(10,Math.max(28,otsu(D))+ +$('sens').value));
  let m=new Uint8Array(n);
  for(let i=0;i<n;i++)m[i]=D[i]>t?1:0;
@@ -107,30 +133,37 @@ function dist(m,w,h){const n=w*h,d=new Float32Array(n),S=1.414;for(let i=0;i<n;i
  return d}
 
 // Mỗi nút trong cụm = 1 đỉnh của bản đồ khoảng cách
+// Gộp các đỉnh nối liền nhau không bị thắt cổ chai (1 nút dài) ; chỉ giữ tách khi có chỗ thắt (2 nút dính)
+function groupsOf(p,dt,w){const n=p.length;if(n<2)return p.slice();const par=p.map((_,i)=>i),f=i=>par[i]===i?i:(par[i]=f(par[i]));
+ for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){const[x1,y1,v1]=p[i],[x2,y2,v2]=p[j],L=Math.max(1,Math.round(Math.hypot(x2-x1,y2-y1)));let mn=1e9;
+  for(let t=0;t<=L;t++){const x=Math.round(x1+(x2-x1)*t/L),y=Math.round(y1+(y2-y1)*t/L);mn=Math.min(mn,dt[y*w+x])}
+  if(mn>=NECK*Math.min(v1,v2))par[f(i)]=f(j)}
+ const best={};p.forEach((q,i)=>{const r=f(i);if(!best[r]||q[2]>best[r][2])best[r]=q});return Object.values(best)}
+const NECK=0.7;
 function findPeaks(r,dt,u){const rr=Math.sqrt(u/Math.PI),w=r.w,h=r.h,th=Math.max(2,.55*rr);
  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const p=y*w+x,l=r.lab[p];if(!l)continue;const c=r.comps[l-1];if(!c.cl)continue;const v=dt[p];if(v<th)continue;
   if(v>=dt[p-1]&&v>=dt[p+1]&&v>=dt[p-w]&&v>=dt[p+w]&&v>=dt[p-w-1]&&v>=dt[p-w+1]&&v>=dt[p+w-1]&&v>=dt[p+w+1])(c.cand=c.cand||[]).push([x,y,v])}
  const s2=1.44*rr*rr;
- for(const c of r.comps)if(c.cl){c.pk=[];(c.cand||[]).sort((a,b)=>b[2]-a[2]).forEach(q=>{if(c.pk.every(o=>(o[0]-q[0])**2+(o[1]-q[1])**2>=s2))c.pk.push(q)})}}
+ for(const c of r.comps)if(c.cl){c.pk=[];(c.cand||[]).sort((a,b)=>b[2]-a[2]).forEach(q=>{if(c.pk.every(o=>(o[0]-q[0])**2+(o[1]-q[1])**2>=s2))c.pk.push(q)});c.reps=groupsOf(c.pk,dt,w)}}
 
 function dot(x,y,r,col){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fillStyle=col;ctx.fill()}
 
 function run(img){
  ctx.putImageData(img,0,0);
- const r=analyze(img);last=r;const ca=r.comps.map(c=>c.a).filter(a=>a>=W*img.height*0.0005).sort((a,b)=>a-b),au=ca.length?ca[ca.length>>1]:0;
+ const r=analyze(img);last=r;const au=autoUnit(r.comps.map(c=>c.a).filter(a=>a>=W*img.height*0.0005&&a<0.3*W*img.height));
  let u=unit?unit*r.w*r.h:au;const warn=unit&&au&&(u/au>2.5||u/au<0.4);
  let total=0,multi=0;
  if(u){const minf=$('minf').value/100;
   for(const c of r.comps)c.cl=c.a>=u*Math.max(1.6,minf);
   if(r.comps.some(c=>c.cl))findPeaks(r,dist(r.m,r.w,r.h),u);
-  for(const c of r.comps){if(c.a<u*minf)continue;
-   const ka=c.a<1.6*u?1:Math.round(c.a/u),np=c.pk?c.pk.length:0,k=c.cl?Math.max(ka,np):ka;total+=k;if(k>1)multi+=k;
+  for(const c of r.comps){if(c.a<u*minf||c.a>0.3*r.w*r.h)continue;
+   const ka=c.a<1.6*u?1:Math.round(c.a/u),rp=c.reps||[],k=c.cl?(rp.length>=2?rp.length:(ka>=3?ka:1)):1;total+=k;if(k>1)multi+=k;
    if(k===1)dot(c.x,c.y,5,'#1d9e75');
-   else if(np>=k)for(let i=0;i<k;i++)dot(c.pk[i][0],c.pk[i][1],5,'#d97a1a');
+   else if(rp.length>=k)for(let i=0;i<k;i++)dot(rp[i][0],rp[i][1],5,'#d97a1a');
    else{dot(c.x,c.y,10,'#d97a1a');ctx.fillStyle='#fff';ctx.font='bold 13px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(k,c.x,c.y+1)}}}
  const cw=total>0&&multi/total>0.35;$('tot').textContent=total;
  $('hint').style.color=(warn||cw)?'#d97a1a':'';
- $('hint').textContent=(cw?'⚠ '+Math.round(100*multi/total)+'% số đếm đến từ cụm nút dính/chồng nên kém chắc chắn. Hãy rải nút thành một lớp rồi chụp lại. ':'')+(warn?'⚠ Mẫu đang giữ có vẻ không khớp ảnh này, hãy chạm chọn lại 1 nút đơn. ':'')+(unit?'Đã chọn mẫu nút. ':'Tự đo kích thước nút (chạm 1 nút đơn để chọn mẫu). ')+(userBg?'Đã chọn màu nền. ':'Chạm vào chỗ trống để chọn màu nền. ')+'Chấm cam = nút trong cụm dính. Mẫu tự đặt lại mỗi lần chụp.'}
+ $('hint').textContent=(cw?'⚠ '+Math.round(100*multi/total)+'% số đếm đến từ cụm nút dính/chồng nên kém chắc chắn. Hãy rải nút thành một lớp rồi chụp lại. ':'')+(warn?'⚠ Mẫu đang giữ có vẻ không khớp ảnh này, hãy chạm chọn lại 1 nút đơn. ':'')+(unit?'Đã chọn mẫu nút. ':'Tự đo kích thước nút (chạm 1 nút đơn để chọn mẫu). ')+'Chấm cam = nút trong cụm dính. Mẫu tự đặt lại mỗi lần chụp.'}
 
 function sharp(im){const w=im.width,h=im.height,d=im.data;let s=0;for(let y=1;y<h-1;y+=2)for(let x=1;x<w-1;x+=2){const p=4*(y*w+x);s+=Math.abs(d[p+1]-d[p-3])+Math.abs(d[p+1]-d[p+1+4*w])}return s}
 let busy=false;
@@ -159,9 +192,6 @@ cv.addEventListener('click',e=>{if(!last)return;const b=cv.getBoundingClientRect
  if(x<0||y<0||x>=last.w||y>=last.h)return;let l=last.lab[y*last.w+x];
  if(!l){let bd=1e9;for(let j=-14;j<=14;j++)for(let i=-14;i<=14;i++){const xx=x+i,yy=y+j;if(xx<0||yy<0||xx>=last.w||yy>=last.h)continue;const q=last.lab[yy*last.w+xx],dd=i*i+j*j;if(q&&dd<bd){bd=dd;l=q}}}
  if(l)unit=last.comps[l-1].a/(last.w*last.h);
- else{let R=0,G=0,B=0,c=0;const d=last.img.data;
-  for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const xx=x+i,yy=y+j;if(xx<0||yy<0||xx>=last.w||yy>=last.h)continue;const p=4*(yy*last.w+xx);R+=d[p];G+=d[p+1];B+=d[p+2];c++}
-  userBg=[R/c,G/c,B/c]}
  buf=[];if(frozen)run(frozen)});
 $('bReset').onclick=()=>{unit=null;userBg=null;buf=[];if(frozen)run(frozen)};
 ['sens','minf','glass'].forEach(i=>$(i).oninput=()=>{buf=[];if(frozen)run(frozen)});

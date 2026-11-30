@@ -38,6 +38,7 @@ input[type=text]{width:100%;padding:10px;border:1px solid var(--bd);border-radiu
   <button class="p" id="bFreeze">Chụp &amp; đếm</button>
   <label class="btn">Chọn ảnh<input type="file" id="file" accept="image/*" capture="environment" hidden></label>
 </div>
+<label class="chk"><input type="checkbox" id="keep"> Giữ mẫu cho các lần chụp sau (cùng loại nút, cùng độ cao máy)</label>
 <label class="chk"><input type="checkbox" id="glass"> Nút trong suốt / bóng / viền mảnh</label>
 <label>Độ nhạy tách nút (kéo nếu bỏ sót hoặc dính nền)<input type="range" id="sens" min="-40" max="40" value="0"></label>
 <label>Lọc hạt bụi nhỏ<input type="range" id="minf" min="15" max="80" value="40"></label>
@@ -112,8 +113,8 @@ function dot(x,y,r,col){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fillStyle=col;ctx
 
 function run(img){
  ctx.putImageData(img,0,0);
- const r=analyze(img);last=r;let u=unit?unit*r.w*r.h:0;
- if(!u){const c=r.comps.map(c=>c.a).filter(a=>a>=W*img.height*0.0005).sort((a,b)=>a-b);u=c.length?c[c.length>>1]:0}
+ const r=analyze(img);last=r;const ca=r.comps.map(c=>c.a).filter(a=>a>=W*img.height*0.0005).sort((a,b)=>a-b),au=ca.length?ca[ca.length>>1]:0;
+ let u=unit?unit*r.w*r.h:au;const warn=unit&&au&&(u/au>2.5||u/au<0.4);
  let total=0;
  if(u){const minf=$('minf').value/100;
   for(const c of r.comps)c.cl=c.a>=u*Math.max(1.3,minf);
@@ -124,7 +125,8 @@ function run(img){
    else if(np>=k)for(let i=0;i<k;i++)dot(c.pk[i][0],c.pk[i][1],5,'#d97a1a');
    else{dot(c.x,c.y,10,'#d97a1a');ctx.fillStyle='#fff';ctx.font='bold 13px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(k,c.x,c.y+1)}}}
  $('tot').textContent=total;
- $('hint').textContent=(unit?'Đã chọn mẫu nút. ':'Tự đo kích thước nút (chạm 1 nút đơn để chọn mẫu). ')+(userBg?'Đã chọn màu nền. ':'Chạm vào chỗ trống để chọn màu nền. ')+'Chấm cam = nút trong cụm dính.'}
+ $('hint').style.color=warn?'#d97a1a':'';
+ $('hint').textContent=(warn?'⚠ Mẫu đang giữ có vẻ không khớp ảnh này, hãy chạm chọn lại 1 nút đơn. ':'')+(unit?'Đã chọn mẫu nút. ':'Tự đo kích thước nút (chạm 1 nút đơn để chọn mẫu). ')+(userBg?'Đã chọn màu nền. ':'Chạm vào chỗ trống để chọn màu nền. ')+'Chấm cam = nút trong cụm dính. Mẫu tự đặt lại mỗi lần chụp.'}
 
 function capture(){if(frozen||!vid.videoWidth)return;
  H=Math.round(W*vid.videoHeight/vid.videoWidth);cv.height=H;ctx.drawImage(vid,0,0,W,H);setFrozen(ctx.getImageData(0,0,W,H))}
@@ -134,9 +136,10 @@ async function cam(){
   vid.srcObject=s;await vid.play();$('hint').textContent='Đặt nút lên khay, giữ máy ổn định rồi chạm vào hình (hoặc bấm Chụp & đếm).'}
  catch(e){$('hint').textContent='Không mở được camera. Dùng nút "Chọn ảnh" để chụp rồi đếm.'}}
 function setFrozen(img){frozen=img;vid.style.display='none';cv.style.display='block';$('bFreeze').textContent='Chụp lại';run(img)}
-function unfreeze(){frozen=null;buf=[];cv.style.display='none';vid.style.display='block';vid.play().catch(()=>{});$('bFreeze').textContent='Chụp & đếm';$('tot').textContent='0';$('hint').textContent='Đặt nút lên khay, giữ máy ổn định rồi chạm vào hình để chụp.'}
+function resetSample(){if(!$('keep').checked){unit=null;userBg=null}}
+function unfreeze(){resetSample();frozen=null;buf=[];cv.style.display='none';vid.style.display='block';vid.play().catch(()=>{});$('bFreeze').textContent='Chụp & đếm';$('tot').textContent='0';$('hint').textContent='Đặt nút lên khay, giữ máy ổn định rồi chạm vào hình để chụp.'}
 $('bFreeze').onclick=()=>{frozen?unfreeze():capture()};
-$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;resetSample();const im=new Image();
  im.onload=()=>{H=Math.round(W*im.height/im.width);cv.height=H;ctx.drawImage(im,0,0,W,H);setFrozen(ctx.getImageData(0,0,W,H));URL.revokeObjectURL(im.src)};
  im.src=URL.createObjectURL(f);e.target.value=''};
 cv.addEventListener('click',e=>{if(!last)return;const b=cv.getBoundingClientRect();

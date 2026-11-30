@@ -16,7 +16,7 @@
 *{box-sizing:border-box}
 body{margin:0 auto;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:560px;padding:12px}
 canvas{width:100%;background:#000;border-radius:12px;display:block;touch-action:manipulation}
-video{display:none}
+video{width:100%;border-radius:12px;background:#000;display:block}
 .total{text-align:center;font-size:72px;font-weight:700;line-height:1;margin:10px 0 2px;color:var(--ac)}
 .hint{text-align:center;color:var(--mu);font-size:13px;margin-bottom:10px;min-height:36px}
 .row{display:flex;gap:8px;margin:8px 0}
@@ -30,12 +30,12 @@ input[type=text]{width:100%;padding:10px;border:1px solid var(--bd);border-radiu
 </style>
 </head>
 <body>
-<canvas id="cv" width="480" height="360"></canvas>
-<video id="vid" playsinline muted></video>
+<canvas id="cv" width="640" height="480" style="display:none"></canvas>
+<video id="vid" playsinline muted autoplay></video>
 <div class="total" id="tot">0</div>
 <div class="hint" id="hint">Đang mở camera…</div>
 <div class="row">
-  <button class="p" id="bFreeze">Chụp &amp; giữ hình</button>
+  <button class="p" id="bFreeze">Chụp &amp; đếm</button>
   <label class="btn">Chọn ảnh<input type="file" id="file" accept="image/*" capture="environment" hidden></label>
 </div>
 <label class="chk"><input type="checkbox" id="glass"> Nút trong suốt / bóng / viền mảnh</label>
@@ -48,7 +48,7 @@ input[type=text]{width:100%;padding:10px;border:1px solid var(--bd);border-radiu
 <script>
 const $=id=>document.getElementById(id);
 const cv=$('cv'),ctx=cv.getContext('2d',{willReadFrequently:true}),vid=$('vid');
-const W=480;let H=360,frozen=null,unit=null,userBg=null,last=null,buf=[],records=[];
+const W=640;let H=480,frozen=null,unit=null,userBg=null,last=null,buf=[],records=[];
 try{records=JSON.parse(localStorage.getItem('dn_rec')||'[]')}catch(e){}
 
 function otsu(g){const h=new Array(256).fill(0);for(let i=0;i<g.length;i+=3)h[g[i]]++;let n=0,s=0;for(let i=0;i<256;i++){n+=h[i];s+=i*h[i]}
@@ -112,7 +112,7 @@ function dot(x,y,r,col){ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fillStyle=col;ctx
 
 function run(img){
  ctx.putImageData(img,0,0);
- const r=analyze(img);last=r;let u=unit;
+ const r=analyze(img);last=r;let u=unit?unit*r.w*r.h:0;
  if(!u){const c=r.comps.map(c=>c.a).filter(a=>a>=W*img.height*0.0005).sort((a,b)=>a-b);u=c.length?c[c.length>>1]:0}
  let total=0;
  if(u){const minf=$('minf').value/100;
@@ -123,29 +123,27 @@ function run(img){
    if(k===1)dot(c.x,c.y,5,'#1d9e75');
    else if(np>=k)for(let i=0;i<k;i++)dot(c.pk[i][0],c.pk[i][1],5,'#d97a1a');
    else{dot(c.x,c.y,10,'#d97a1a');ctx.fillStyle='#fff';ctx.font='bold 13px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(k,c.x,c.y+1)}}}
- if(!frozen){buf.push(total);if(buf.length>7)buf.shift();total=[...buf].sort((a,b)=>a-b)[buf.length>>1]}
  $('tot').textContent=total;
  $('hint').textContent=(unit?'Đã chọn mẫu nút. ':'Tự đo kích thước nút (chạm 1 nút đơn để chọn mẫu). ')+(userBg?'Đã chọn màu nền. ':'Chạm vào chỗ trống để chọn màu nền. ')+'Chấm cam = nút trong cụm dính.'}
 
-function loop(){
- if(!frozen&&vid.videoWidth){H=Math.round(W*vid.videoHeight/vid.videoWidth);if(cv.height!==H)cv.height=H;
-  ctx.drawImage(vid,0,0,W,H);run(ctx.getImageData(0,0,W,H))}
- setTimeout(loop,200)}
+function capture(){if(frozen||!vid.videoWidth)return;
+ H=Math.round(W*vid.videoHeight/vid.videoWidth);cv.height=H;ctx.drawImage(vid,0,0,W,H);setFrozen(ctx.getImageData(0,0,W,H))}
+vid.onclick=capture;
 async function cam(){
  try{const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:false});
-  vid.srcObject=s;await vid.play();$('hint').textContent='Camera sẵn sàng.'}
+  vid.srcObject=s;await vid.play();$('hint').textContent='Đặt nút lên khay, giữ máy ổn định rồi chạm vào hình (hoặc bấm Chụp & đếm).'}
  catch(e){$('hint').textContent='Không mở được camera. Dùng nút "Chọn ảnh" để chụp rồi đếm.'}}
-function setFrozen(img){frozen=img;$('bFreeze').textContent='Quay lại camera';run(img)}
-function unfreeze(){frozen=null;buf=[];$('bFreeze').textContent='Chụp & giữ hình'}
-$('bFreeze').onclick=()=>{if(frozen){unfreeze();return}
- if(!vid.videoWidth)return;ctx.drawImage(vid,0,0,W,H);setFrozen(ctx.getImageData(0,0,W,H))};
+function setFrozen(img){frozen=img;vid.style.display='none';cv.style.display='block';$('bFreeze').textContent='Chụp lại';run(img)}
+function unfreeze(){frozen=null;buf=[];cv.style.display='none';vid.style.display='block';vid.play().catch(()=>{});$('bFreeze').textContent='Chụp & đếm';$('tot').textContent='0';$('hint').textContent='Đặt nút lên khay, giữ máy ổn định rồi chạm vào hình để chụp.'}
+$('bFreeze').onclick=()=>{frozen?unfreeze():capture()};
 $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();
  im.onload=()=>{H=Math.round(W*im.height/im.width);cv.height=H;ctx.drawImage(im,0,0,W,H);setFrozen(ctx.getImageData(0,0,W,H));URL.revokeObjectURL(im.src)};
  im.src=URL.createObjectURL(f);e.target.value=''};
 cv.addEventListener('click',e=>{if(!last)return;const b=cv.getBoundingClientRect();
  const x=Math.round((e.clientX-b.left)*W/b.width),y=Math.round((e.clientY-b.top)*last.h/b.height);
- if(x<0||y<0||x>=last.w||y>=last.h)return;const l=last.lab[y*last.w+x];
- if(l)unit=last.comps[l-1].a;
+ if(x<0||y<0||x>=last.w||y>=last.h)return;let l=last.lab[y*last.w+x];
+ if(!l){let bd=1e9;for(let j=-14;j<=14;j++)for(let i=-14;i<=14;i++){const xx=x+i,yy=y+j;if(xx<0||yy<0||xx>=last.w||yy>=last.h)continue;const q=last.lab[yy*last.w+xx],dd=i*i+j*j;if(q&&dd<bd){bd=dd;l=q}}}
+ if(l)unit=last.comps[l-1].a/(last.w*last.h);
  else{let R=0,G=0,B=0,c=0;const d=last.img.data;
   for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const xx=x+i,yy=y+j;if(xx<0||yy<0||xx>=last.w||yy>=last.h)continue;const p=4*(yy*last.w+xx);R+=d[p];G+=d[p+1];B+=d[p+2];c++}
   userBg=[R/c,G/c,B/c]}
@@ -159,7 +157,7 @@ $('bSave').onclick=()=>{records.push({t:new Date().toLocaleString('vi-VN'),note:
 $('bCsv').onclick=async()=>{const csv='thoi_gian,ghi_chu,so_luong\n'+records.map(r=>`"${r.t}","${r.note.replace(/"/g,'""')}",${r.n}`).join('\n');
  try{await navigator.clipboard.writeText(csv);$('hint').textContent='Đã sao chép CSV, dán vào Excel/Google Sheets.'}catch(e){$('hint').textContent='Không sao chép được.'}};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-renderHist();cam();loop();
+renderHist();cam();
 </script>
 </body>
 </html>

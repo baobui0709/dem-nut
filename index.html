@@ -28,12 +28,12 @@ label.chk{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--tx)
 input[type=range]{width:100%}
 input[type=text]{width:100%;padding:10px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);font:inherit}
 #hist{font-size:13px;color:var(--mu);margin-top:8px}
-body[data-m=chute] .camonly{display:none!important}body:not([data-m=chute]) .chuteonly{display:none}body[data-m=chute] #ov{display:block!important}#ov{position:absolute;pointer-events:none;display:none;margin:0;max-width:none;max-height:none;background:none}</style>
+body[data-m=chute] .camonly{display:none!important}body:not([data-m=chute]) .chuteonly{display:none}body[data-m=chute] #ov{display:block!important}#grid{position:absolute;pointer-events:none;margin:0;max-width:none;max-height:none;background:none;display:none}#ov{position:absolute;pointer-events:none;display:none;margin:0;max-width:none;max-height:none;background:none}</style>
 </head>
 <body>
 <div class="seg" style="display:flex"><button id="tabCam" class="on">📷 Chụp &amp; đếm</button><button id="tabCh">🛝 Dốc trượt</button></div>
 <div class="cam"><canvas id="cv" width="960" height="720" style="display:none"></canvas>
-<video id="vid" playsinline muted autoplay></video><canvas id="ov"></canvas>
+<video id="vid" playsinline muted autoplay></video><canvas id="grid"></canvas><canvas id="ov"></canvas>
 <div id="lvl" class="lvl"></div><div class="total" id="tot">0</div></div>
 <div class="hint" id="hint">Đang mở camera…</div>
 <div class="chuteonly"><div class="row sticky"><button class="p big" id="bGo">▶ Bắt đầu</button><button id="bCnt0">Đặt lại số đếm</button></div>
@@ -45,6 +45,7 @@ body[data-m=chute] .camonly{display:none!important}body:not([data-m=chute]) .chu
 <div class="seg camonly" id="modeRow"><button id="mFix" class="on">✎ Sửa số đếm</button><button id="mSample">◎ Chọn mẫu</button><button id="bUndo">↶</button></div>
 <label class="chk camonly"><input type="checkbox" id="auto"> Tự chụp khi máy thẳng xuống và đứng yên</label>
 <details class="camonly"><summary>Tinh chỉnh</summary>
+<label class="chk"><input type="checkbox" id="five" checked> Bố cục 5 vùng: đặt 1 nút mẫu vào mỗi ô 1–4 (dải trái), nút cần đếm để ở vùng 5</label>
 <label class="chk"><input type="checkbox" id="keep"> Giữ mẫu cho lần chụp sau (chỉ khi máy cố định)</label>
 <label class="chk"><input type="checkbox" id="glass"> Nút trong suốt / bóng / viền mảnh (máy tự thử khi cần)</label>
 <label class="chk"><input type="checkbox" id="stack" checked> Gộp nhiều khung hình khi thiếu sáng (giảm nhiễu)</label>
@@ -78,27 +79,49 @@ async function analyzeFrozen(src,info){
 function run(){
  if(!mo||!disp)return;
  ctx.putImageData(disp,0,0);
- const minf=$('minf').value/100,res=DN.run(mo,{sens:+$('sens').value,glass:$('glass').checked,minf,unit});
+ const minf=$('minf').value/100,five=$('five').checked,opt={sens:+$('sens').value,glass:$('glass').checked,minf,unit},res=five?DN.run5(mo,opt):DN.run(mo,opt);
  const r=res.S,C=res.C;last=r;const au=C.au,u=C.u,warn=C.warn;
  const items=C.items.map(q=>({...q}));r.items=items;
  const R0=Math.max(8,u?Math.sqrt(u/Math.PI)*.8:12);r.R0=R0;
  for(const f of fixes){if(f.add){items.push({x:f.x,y:f.y,k:1,m:1});continue}
   let bi=-1,bd=(R0*2.2)**2;items.forEach((q,i)=>{const dd=(q.x-f.x)**2+(q.y-f.y)**2;if(dd<bd){bd=dd;bi=i}});if(bi>=0&&--items[bi].k<=0)items.splice(bi,1)}
  const total=items.reduce((t,q)=>t+q.k,0),multi=items.filter(q=>q.c).reduce((t,q)=>t+q.k,0);
+ if(five&&res.lay)drawCells(res);
  for(const q of items){dot(q.x,q.y,q.k>1?R0*.9:Math.max(4,R0*.35),q.m?'#2a7de1':q.c?'#d97a1a':'#1d9e75');
   if(q.k>1){ctx.fillStyle='#fff';ctx.font='bold '+Math.round(R0)+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(q.k,q.x,q.y+1)}}
  const cw=total>0&&multi/total>0.35,st=prep.stats,darkImg=st.gain>=1.6||st.noise>6,noisy=st.noise*st.gain>10;
  $('tot').textContent=total;
- $('hint').style.color=(warn||cw||res.lowConf)?'#d97a1a':'';
+ $('hint').style.color=((warn&&!res.fromSample)||cw||res.lowConf)?'#d97a1a':'';
  $('hint').textContent=
   (res.lowConf&&!(C.nS<2&&C.total>=4&&!unit)?'⚠ Ảnh chưa đủ rõ/tương phản nên số đếm có thể sai. Hãy bật 💡, đổi sang nền tương phản với nút, hoặc dùng nút 📷 Ảnh (camera máy có chế độ ban đêm). ':'')+
   (res.auto?'ℹ Đã tự dùng chế độ viền mảnh vì nút gần cùng màu nền. ':'')+
   (darkImg?'🌙 Ảnh thiếu sáng: đã tự tăng sáng & khử nhiễu'+(capInfo?' ('+capInfo+')':'')+'. '+(noisy&&!res.lowConf?'Nhiễu còn cao, nên bật 💡 nếu có thể. ':''):'')+
   (res.lowConf&&!unit&&C.nS<2&&C.total>=4?'⚠ Không thấy nút nào nằm riêng để đo kích thước 1 nút (cụm dính hoàn toàn). Hãy rải nút thành một lớp, hoặc đặt 1 nút riêng rồi bấm "Chọn mẫu" và chạm vào nó (bật "Giữ mẫu" nếu máy cố định). ':'')+
-  (!unit&&r.comps.some(c=>!c.edge&&c.a>6*au)?'⚠ Chưa có mẫu: bấm "Chọn mẫu" rồi chạm 1 nút nằm riêng. ':'')+
+  (five&&res.samples?sampleMsg(res):'')+
+  (!unit&&!res.fromSample&&r.comps.some(c=>!c.edge&&c.a>6*au)?'⚠ Chưa có mẫu: bấm "Chọn mẫu" rồi chạm 1 nút nằm riêng. ':'')+
   (cw?'⚠ '+Math.round(100*multi/total)+'% số đếm đến từ cụm nút dính/chồng nên kém chắc chắn. Hãy rải nút thành một lớp rồi chụp lại. ':'')+
-  (warn?'⚠ Mẫu đang giữ có vẻ không khớp ảnh này, hãy chạm chọn lại 1 nút đơn. ':'')+
+  (warn&&!res.fromSample?'⚠ Mẫu đang giữ có vẻ không khớp ảnh này, hãy chạm chọn lại 1 nút đơn. ':'')+
   'Chạm vào chấm để xoá, chạm chỗ trống để thêm (chấm xanh dương = thêm tay, cam = cụm dính nên kém chắc).'}
+
+// ---- Bố cục 5 vùng ----
+function drawCells(res){const sm=res.samples,lay=res.lay;ctx.save();ctx.lineWidth=3;ctx.font='bold 22px sans-serif';ctx.textBaseline='top';
+ lay.cells.forEach((c,i)=>{const used=sm.ok[i]&&sm.used.indexOf(sm.areas[i])>=0,col=used?'#1d9e75':'#d97a1a';ctx.strokeStyle=col;ctx.strokeRect(c.x0+1.5,c.y0+1.5,c.x1-c.x0-3,c.y1-c.y0-3);
+  ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(c.x0+4,c.y0+4,62,28);ctx.fillStyle=col;ctx.fillText((i+1)+(used?' ✓':' ✗'),c.x0+9,c.y0+7)});
+ ctx.strokeStyle='rgba(29,158,117,.9)';ctx.setLineDash([10,8]);ctx.strokeRect(lay.sx+1.5,1.5,mo.w-lay.sx-3,mo.h-3);ctx.restore()}
+function sampleMsg(res){const sm=res.samples,bad=[];sm.ok.forEach((o,i)=>{if(!o)bad.push((i+1)+(sm.cut[i]?' (nút chạm mép ô)':' (chưa thấy nút)'))});
+ if(res.fromSample)return '📏 Kích thước 1 nút đo từ '+sm.nvalid+'/4 ô mẫu'+(sm.nvalid<4?', ô thiếu: '+bad.join(', '):'')+(sm.cv>0.3?'. Các ô chênh lệch nhiều (nút to nhỏ theo tư thế) nên số đếm kém chắc.':'.')+' ';
+ return '⚠ Chưa đủ nút mẫu ở dải trái (cần ≥2 ô hợp lệ; ô thiếu: '+bad.join(', ')+'). Đang tự ước lượng kích thước nên có thể sai. Đặt 1 nút mẫu vào mỗi ô 1–4 rồi chụp lại. '}
+// lưới hướng dẫn trên camera (chỉ khi đang xem trực tiếp)
+function placeGrid(){const g=$('grid'),on=$('five').checked&&!frozen&&app==='cam'&&vid.videoWidth&&vid.style.display!=='none';
+ if(!on){g.style.display='none';return}
+ const w=vid.offsetWidth,h=vid.offsetHeight;if(!w||!h){g.style.display='none';return}
+ g.style.display='block';g.style.left=vid.offsetLeft+'px';g.style.top=vid.offsetTop+'px';g.style.width=w+'px';g.style.height=h+'px';
+ if(g.width!==w||g.height!==h){g.width=w;g.height=h}
+ const c=g.getContext('2d'),L=DN.layout(w,h);c.clearRect(0,0,w,h);c.lineWidth=2;c.strokeStyle='rgba(255,255,255,.9)';c.fillStyle='rgba(255,255,255,.95)';c.font='bold '+Math.max(14,Math.round(w/22))+'px sans-serif';c.textAlign='center';c.textBaseline='middle';
+ c.shadowColor='rgba(0,0,0,.7)';c.shadowBlur=4;
+ for(const [i,k] of L.cells.entries()){c.strokeRect(k.x0+1,k.y0+1,k.x1-k.x0-2,k.y1-k.y0-2);c.fillText(String(i+1),(k.x0+k.x1)/2,(k.y0+k.y1)/2)}
+ c.setLineDash([8,6]);c.strokeRect(L.sx+1,1,w-L.sx-2,h-2);c.setLineDash([]);c.fillText('5 · vùng cần đếm',(L.sx+w)/2,h-18)}
+setInterval(placeGrid,400);$('five').onchange=()=>{placeGrid();buf=[];if(frozen)run()};
 
 function sharp(im){const w=im.width,h=im.height,d=im.data;let s=0;for(let y=1;y<h-1;y+=2)for(let x=1;x<w-1;x+=2){const p=4*(y*w+x);s+=Math.abs(d[p+1]-d[p-3])+Math.abs(d[p+1]-d[p+1+4*w])}return s}
 let busy=false;
@@ -122,11 +145,11 @@ async function cam(){
   const tr=s.getVideoTracks()[0];let caps={};try{caps=tr.getCapabilities?tr.getCapabilities():{}}catch(e){}
   if(caps.torch){const bt=$('bTorch');bt.style.display='';let on=false;bt.onclick=async()=>{try{on=!on;await tr.applyConstraints({advanced:[{torch:on}]});bt.textContent=on?'💡 Tắt đèn':'💡 Bật đèn'}catch(e){on=!on}}}
   for(const k of ['focusMode','exposureMode','whiteBalanceMode'])if(caps[k]&&caps[k].includes('continuous'))tr.applyConstraints({advanced:[{[k]:'continuous'}]}).catch(()=>{});
-  $('hint').textContent='Đặt nút lên khay, cầm máy thẳng xuống rồi giữ yên, máy sẽ tự chụp (hoặc chạm vào hình).'+(needPerm?' Chạm màn hình một lần để bật cảm biến.':'')}
+  $('hint').textContent='Đặt 1 nút mẫu vào mỗi ô 1–4 (dải trái, 4 góc độ khác nhau), các nút cần đếm rải ở vùng 5, rồi giữ yên máy (hoặc chạm vào hình).'+(needPerm?' Chạm màn hình một lần để bật cảm biến.':'')}
  catch(e){$('hint').textContent='Không mở được camera. Dùng nút "Chọn ảnh" để chụp rồi đếm.'}}
 function setFrozen(src,info){frozen=true;$('modeRow').style.display='flex';vid.style.display='none';cv.style.display='block';$('bFreeze').textContent='Chụp lại';updateLvl();return analyzeFrozen(src,info)}
 function resetSample(){fixes=[];if(!$('keep').checked){unit=null;userBg=null}}
-function unfreeze(){resetSample();frozen=null;disp=null;prep=null;mo=null;last=null;buf=[];$('modeRow').style.display='none';cv.style.display='none';vid.style.display='block';vid.play().catch(()=>{});$('bFreeze').textContent='Chụp & đếm';$('tot').textContent='0';$('hint').style.color='';$('hint').textContent='Đặt nút lên khay, giữ máy ổn định rồi chạm vào hình để chụp.'}
+function unfreeze(){resetSample();frozen=null;disp=null;prep=null;mo=null;last=null;buf=[];$('modeRow').style.display='none';cv.style.display='none';vid.style.display='block';vid.play().catch(()=>{});$('bFreeze').textContent='Chụp & đếm';$('tot').textContent='0';$('hint').style.color='';$('hint').textContent='Đặt 1 nút mẫu vào mỗi ô 1–4, nút cần đếm ở vùng 5, giữ máy ổn định rồi chạm vào hình để chụp.'}
 $('bFreeze').onclick=()=>{frozen?unfreeze():capture()};
 // Ảnh lớn: thu nhỏ từng bước 1/2 (trung bình nhiều điểm ảnh => tự giảm nhiễu), không cắt xén
 $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;resetSample();const im=new Image();

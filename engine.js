@@ -233,7 +233,7 @@ function estGrid(f, Y, w, h, cs, excl, gb, tol) {
 }
 
 // Điểm "khác nền". Bóng đổ (tối đi cùng tông màu nền) được giảm trọng số; nền tối hơn nhiều (nút đen) thì tính đủ.
-function scoreD(f, w, h, g, D) {
+function scoreD(f, w, h, g, D, strict, X) {
   const { gw, gh, cs, R, G, B, Lo, Hi } = g;
   for (let y = 0; y < h; y++) {
     const fy = clamp((y + .5) / cs - .5, 0, gh - 1), y0 = fy | 0, y1 = Math.min(gh - 1, y0 + 1), ty = fy - y0;
@@ -246,10 +246,11 @@ function scoreD(f, w, h, g, D) {
       const b2 = br * br + bg * bg + bb * bb + 1e-6, dot = r * br + gg * bg + bl * bb, t2 = Math.max(0, r * r + gg * gg + bl * bl - dot * dot / b2);
       // (2) khác về ĐỘ SÁNG: chỉ khi nằm NGOÀI dải sáng của nền lân cận (gồm cả vùng sáng + vùng bóng)
       const lo = Math.min(Lo[a], Lo[b], Lo[c], Lo[d]), hi = Math.max(Hi[a], Hi[b], Hi[c], Hi[d]), Yp = .299 * r + .587 * gg + .114 * bl;
-      const lo2 = lo * 0.94 - 3, hi2 = hi * 1.06 + 3; let al = 0;
-      if (Yp < lo2) { const rho = Yp / Math.max(1, lo); let wt = 1; if (rho > 0.3) { const s = clamp((rho - 0.3) / 0.22, 0, 1); wt = 1 - 0.9 * s * s * (3 - 2 * s); } al = (Yp - lo2) * 1.7 * wt; }
+      const lo2 = strict ? lo - 1.5 : lo * 0.94 - 3, hi2 = strict ? hi + 1.5 : hi * 1.06 + 3; let al = 0;
+      if (Yp < lo2) { const rho = Yp / Math.max(1, lo); let wt = 1; if (!strict && rho > 0.3) { const s = clamp((rho - 0.3) / 0.22, 0, 1); wt = 1 - 0.9 * s * s * (3 - 2 * s); } al = (Yp - lo2) * 1.7 * wt; }
       else if (Yp > hi2) al = (Yp - hi2) * 1.7;
       D[i] = Math.sqrt(t2 + al * al);
+      if (X) { X.t2[i] = t2; X.dev[i] = Yp - (.299 * br + .587 * bg + .114 * bb); }
     }
   }
 }
@@ -293,6 +294,27 @@ function fillHoles(m, w, h) {
 }
 
 /* ----------------------------------------------------------- tách vật thể */
+// Nút chỉ khác nền ở ĐỘ SÁNG (không khác màu), nhỏ và gọn: nút sẫm/nhạt trên nền trung tính.
+// Khi đó dung sai bóng đổ phía đó sẽ nuốt luôn nút -> cần tắt. Bóng đổ thật thì to/mảnh/không gọn nên không bị tính.
+function polarity(f, w, h, grid) {
+  const n = w * h, nc = grid.R.length, Yb = new Float32Array(nc);
+  for (let i = 0; i < nc; i++) Yb[i] = .299 * grid.R[i] + .587 * grid.G[i] + .114 * grid.B[i];
+  const Ds = new Float32Array(n), X = { t2: new Float32Array(n), dev: new Float32Array(n) };
+  scoreD(f, w, h, Object.assign({}, grid, { Lo: Yb, Hi: Yb }), Ds, true, X);
+  const Dq = box3(Ds, w, h), [q25] = quantiles(Dq, [.25], 3), T0 = Math.max(8, 6 * q25), m = new Uint8Array(n);
+  for (let i = 0; i < n; i++) m[i] = Dq[i] > T0 ? 1 : 0;
+  const L = label(m, w, h), sum = L.comps.map(() => ({ t: 0, d: 0 }));
+  for (let i = 0; i < n; i++) { const l = L.lab[i]; if (l) { sum[l - 1].t += Math.sqrt(X.t2[i]); sum[l - 1].d += X.dev[i]; } }
+  let Aall = 0, Adark = 0, Alight = 0, cnt = 0;
+  L.comps.forEach((c, k) => {
+    if (c.edge || c.a < n * 0.0003 || c.a > n * 0.01 || c.a / ((c.bw + 1) * (c.bh + 1)) < 0.45) return;
+    Aall += c.a; cnt++; const mt = sum[k].t / c.a, md = sum[k].d / c.a;
+    if (mt < 0.5 * Math.abs(md) && Math.abs(md) > 1.5 * T0) { if (md < 0) Adark += c.a; else Alight += c.a; }
+  });
+  const ok = cnt >= 5;
+  return { dark: ok && Adark > 0.5 * Aall, light: ok && Alight > 0.5 * Aall, Yb, cnt };
+}
+
 // Pha nặng (chạy 1 lần cho mỗi ảnh): mô hình nền + điểm khác nền D + mức nhiễu thực đo
 E.model = function (P) {
   const w = P.w, h = P.h, n = w * h, f = P.f, Y = new Float32Array(n);
@@ -312,11 +334,20 @@ E.model = function (P) {
     if (pass === 0) { const [, m2] = quantiles(D, [.1, .5], 3); T0 = Math.max(5, 4.2 * Math.min(m2, md)); ex = new Uint8Array(n); for (let i = 0; i < n; i++) ex[i] = D[i] > T0 ? 1 : 0; ex = dilate3(dilate3(dilate3(ex, w, h), w, h), w, h); }
   }
   // mức nhiễu thực đo của nền => ngưỡng sàn
+  // nút chỉ-khác-độ-sáng: tắt dung sai bóng đổ phía tương ứng rồi tính lại điểm số
+  const pol = polarity(f, w, h, grid);
+  if (pol.dark || pol.light) {
+    grid = Object.assign({}, grid, { Lo: pol.dark ? pol.Yb : grid.Lo, Hi: pol.light ? pol.Yb : grid.Hi });
+    scoreD(f, w, h, grid, D); D = box3(D, w, h);
+    const [, m4] = quantiles(D, [.1, .5], 3), T4 = Math.max(5, 4.2 * m4); ex = new Uint8Array(n); for (let i = 0; i < n; i++) ex[i] = D[i] > T4 ? 1 : 0; ex = dilate3(dilate3(dilate3(ex, w, h), w, h), w, h);
+  }
+  // loại cả những vùng chỉ lộ ra là 'không phải nền' ở lượt cuối (mép bàn, vật lạ ở góc ảnh) để chúng không kéo ngưỡng sàn lên cao
+  { const [, m3] = quantiles(D, [.1, .5], 3), T1 = Math.max(5, 4.2 * m3); let e2 = new Uint8Array(n); for (let i = 0; i < n; i++) e2[i] = D[i] > T1 ? 1 : 0; e2 = dilate3(dilate3(dilate3(e2, w, h), w, h), w, h); for (let i = 0; i < n; i++) if (e2[i]) ex[i] = 1; }
   const bgv = []; for (let i = 0; i < n; i += 3) if (!ex[i]) bgv.push(D[i]);
   bgv.sort((a, b) => a - b);
   const q = bgv.length > 50 ? bgv[Math.floor(.997 * (bgv.length - 1))] : 8;
   const rx = Math.max(3, Math.round(w / 130));
-  return { w, h, D, M: maxFilter(D, w, h, rx), floorT: Math.max(6, 1.25 * q), noiseQ: q, stats: P.stats };
+  return { w, h, D, M: maxFilter(D, w, h, rx), floorT: Math.max(6, 1.25 * q), noiseQ: q, stats: P.stats, grid, f, ex, pol: { dark: pol.dark, light: pol.light, cnt: pol.cnt } };
 };
 
 // Pha nhẹ (chạy lại khi kéo thanh trượt): ngưỡng cục bộ + lấp lỗ + gán nhãn. opt: {sens (-40..40), glass, kappa}
@@ -328,11 +359,19 @@ E.mask = function (mo, opt) {
   const KAPPA = opt.kappa == null ? 0.05 : opt.kappa;
   let m = new Uint8Array(n);
   for (let i = 0; i < n; i++) m[i] = D[i] > T && D[i] > KAPPA * M[i] ? 1 : 0;
-  if (opt.glass) { // thêm viền mảnh của nút trong suốt
-    const eT = Math.max(floorT * (opt.gk == null ? 1.3 : opt.gk), 8);
-    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const p = y * w + x; if (Math.abs(D[p + 1] - D[p - 1]) + Math.abs(D[p + w] - D[p - w]) > eT) m[p] = 1; }
+  if (opt.glass) { // thêm viền mảnh của nút trong suốt: dùng điểm số NGHIÊM NGẶT (mọi lệch độ sáng so với nền đều tính, kể cả trong vùng bóng)
+    if (!mo.Dg) {
+      const g = mo.grid, nc = g.R.length, Yb = new Float32Array(nc); for (let i = 0; i < nc; i++) Yb[i] = .299 * g.R[i] + .587 * g.G[i] + .114 * g.B[i];
+      const Dg = new Float32Array(n); scoreD(mo.f, w, h, Object.assign({}, g, { Lo: Yb, Hi: Yb }), Dg, true); mo.Dg = box3(Dg, w, h);
+      const bgv = []; for (let i = 0; i < n; i += 3) if (!mo.ex[i]) bgv.push(mo.Dg[i]); bgv.sort((a, b) => a - b);
+      // viền mảnh của chính nút trong suốt nằm trong 'nền' nên đuôi phân bố bị nhiễm: dùng phân vị 80% (bền) nhân hệ số thay vì phân vị 99.7%
+      mo.floorTg = Math.max(mo.floorT, 2.4 * (bgv.length > 50 ? bgv[Math.floor(.8 * (bgv.length - 1))] : 4));
+    }
+    const Dg = mo.Dg, eT = Math.max(mo.floorTg * (opt.gk == null ? 1.3 : opt.gk), 8);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const p = y * w + x; if (Math.abs(Dg[p + 1] - Dg[p - 1]) + Math.abs(Dg[p + w] - Dg[p - w]) > eT) m[p] = 1; }
     m = dilate3(dilate3(m, w, h), w, h); m = erode3(erode3(m, w, h), w, h);
   }
+  if (opt.roi) { const R = opt.roi; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x < R.x0 || x >= R.x1 || y < R.y0 || y >= R.y1) m[y * w + x] = 0; }
   fillHoles(m, w, h);
   const L = label(m, w, h);
   return { w, h, m, lab: L.lab, comps: L.comps, D, T, floorT, stats: mo.stats };
@@ -404,7 +443,7 @@ function estimateUnit(r, dt) {
   for (const c of r.comps) { c.rmax = 0; c.cl = false; c.cand = null; c.pk = null; c.reps = null; }
   for (let p = 0; p < n; p++) { const l = r.lab[p]; if (l) { const c = r.comps[l - 1]; if (dt[p] > c.rmax) c.rmax = dt[p]; } }
   // Mảnh vụn/vệt bóng: nhỏ, mảnh, bám viền -> bán kính nội tiếp rất nhỏ so với diện tích. Loại khỏi ước lượng kích thước và khỏi đếm.
-  for (const c of r.comps) c.wisp = c.a < 0.02 * n && Math.PI * c.rmax * c.rmax / c.a < 0.25;
+  for (const c of r.comps) c.wisp = c.a < 0.02 * n && Math.PI * c.rmax * c.rmax / c.a < 0.1;
   const cand = r.comps.filter(c => !c.edge && !c.wisp && c.a >= n * 0.0005 && c.a < 0.3 * n);
   const au0 = autoUnit(cand.map(c => c.a));
   if (!cand.length) return { u: 0, au0: 0 };
@@ -463,6 +502,44 @@ E.run = function (mo, opt) {
   const S2 = E.mask(mo, Object.assign({}, opt, { glass: true })), C2 = E.count(S2, opt);
   if (plausible(S2, C2)) return { S: S2, C: C2, glass: true, auto: true, lowConf: lowUnitOf(C2) };
   return { S: S1, C: C1, glass: false, lowConf: true };
+};
+
+/* ---------------------------------------------------------- bố cục 5 vùng */
+// Dải mẫu bên trái gồm 4 ô chồng dọc (nhân viên đặt 1 nút mẫu ở 4 góc độ), vùng đếm (5) chiếm phần còn lại.
+// Mẫu và vật cần đếm nằm CHUNG một ảnh nên cùng khoảng cách/góc máy => kích thước 1 nút luôn đúng cho ảnh đó.
+E.LAYOUT_SW = 0.2;
+E.layout = function (w, h, sw) {
+  sw = sw || E.LAYOUT_SW; const sx = Math.round(w * sw), cells = [];
+  for (let i = 0; i < 4; i++) cells.push({ x0: 0, y0: Math.round(i * h / 4), x1: sx, y1: Math.round((i + 1) * h / 4) });
+  const g = Math.max(3, Math.round(w * 0.006));
+  return { sx, cells, zone: { x0: sx + g, y0: 0, x1: w, y1: h } };
+};
+// Đo diện tích nút mẫu trong 4 ô. Trả {areas (px), ok[], cut[], unit (tỉ lệ diện tích ảnh), nvalid, cv}
+E.samples = function (mo, opt, lay) {
+  const w = mo.w, h = mo.h, n = w * h, S = E.mask(mo, Object.assign({}, opt, { roi: null, unit: null }));
+  lay = lay || E.layout(w, h); const inset = Math.max(3, Math.round(w * 0.006)), minA = n * 0.0008;
+  const big = new Uint8Array(S.comps.length + 1); S.comps.forEach((c, i) => { big[i + 1] = c.a >= n * 0.0003 ? 1 : 0; });
+  const areas = [], ok = [], cut = [];
+  for (const c of lay.cells) {
+    const x0 = c.x0 + inset, x1 = c.x1 - inset, y0 = c.y0 + inset, y1 = c.y1 - inset; let a = 0, bx0 = 1e9, bx1 = -1, by0 = 1e9, by1 = -1;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const l = S.lab[y * w + x]; if (l && big[l]) { a++; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; } }
+    // nút chạm mép ô (lấn ra ngoài/dính ô bên cạnh) -> mẫu không đáng tin
+    const t = a > 0 && (bx0 <= x0 + 1 || bx1 >= x1 - 2 || by0 <= y0 + 1 || by1 >= y1 - 2);
+    areas.push(a); cut.push(t); ok.push(a >= minA && !t);
+  }
+  let v = areas.filter((_, i) => ok[i]).sort((x, y) => x - y);
+  if (v.length >= 3) { const med = v[v.length >> 1]; v = v.filter(a => a >= 0.5 * med && a <= 1.8 * med); }   // loại ô có 2 nút / sai
+  const mean = v.length ? v.reduce((x, y) => x + y, 0) / v.length : 0, sd = v.length > 1 ? Math.sqrt(v.reduce((t, a) => t + (a - mean) ** 2, 0) / v.length) : 0;
+  return { areas, ok, cut, used: v, unit: mean / n, nvalid: v.length, cv: mean ? sd / mean : 0 };
+};
+// Đếm theo bố cục 5 vùng. Có >=2 ô mẫu hợp lệ -> dùng kích thước mẫu; thiếu -> tự ước lượng trong vùng 5 (và báo).
+E.run5 = function (mo, opt) {
+  opt = opt || {}; const lay = E.layout(mo.w, mo.h);
+  let sm = E.samples(mo, opt, lay), glass = !!opt.glass;
+  if (sm.nvalid < 2 && !opt.glass) { const s2 = E.samples(mo, Object.assign({}, opt, { glass: true }), lay); if (s2.nvalid >= 2) { sm = s2; glass = true; } }
+  const o = Object.assign({}, opt, { roi: lay.zone, glass });
+  if (!opt.unit && sm.nvalid >= 2) o.unit = sm.unit;
+  const R = E.run(mo, o); R.samples = sm; R.lay = lay; R.fromSample = !opt.unit && sm.nvalid >= 2; return R;
 };
 
 /* ---------------------------------------------------------- dốc trượt (video) */
